@@ -22,14 +22,9 @@ static FRAMEBUFFER: Mutex<CriticalSectionRawMutex, [Rgb565; (WIDTH * HEIGHT) as 
     Mutex::new([Rgb565::BLACK; (WIDTH * HEIGHT) as usize]);
 
 const ACCENTS: &[Rgb565] = &[
-    Rgb565::new(31, 32, 0),  // amber
-    Rgb565::new(31, 58, 0),  // gold
-    Rgb565::new(31, 8, 26),  // magenta
-    Rgb565::new(0, 63, 26),  // mint
-    Rgb565::new(31, 20, 12), // coral
-    Rgb565::new(12, 55, 31), // sky
-    Rgb565::new(20, 10, 31), // violet
-    Rgb565::new(31, 63, 31), // white
+    Rgb565::new(31, 32, 0), // amber
+    Rgb565::new(31, 58, 0), // gold
+    Rgb565::new(0, 63, 26), // mint
 ];
 
 pub async fn draw(
@@ -92,7 +87,7 @@ const NAME_BAND_H: i32 = 46;
 const NAME_PAUSE_MS: u64 = 1200;
 const NAME_SPEED_PX_S: i32 = 100;
 const MARQUEE_STEP_PX: i32 = 6;
-pub const BASE_TILE_DWELL_MS: u64 = 4000;
+const BASE_TILE_DWELL_MS: u64 = 4000;
 
 struct Marquee {
     width_px: i32,
