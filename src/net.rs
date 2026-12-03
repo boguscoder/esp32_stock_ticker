@@ -3,7 +3,7 @@ use core::cell::Cell;
 use embassy_executor::Spawner;
 use embassy_net::{tcp::client::TcpClientState, Stack};
 use embassy_sync::blocking_mutex::{raw::CriticalSectionRawMutex, Mutex};
-use embassy_time::{Duration, Timer};
+use embassy_time::{with_timeout, Duration, Timer};
 use esp_hal::peripherals::WIFI;
 use esp_radio::wifi::WifiController;
 
@@ -13,6 +13,7 @@ pub static QUOTES: Mutex<CriticalSectionRawMutex, Cell<[Option<Quote>; SYMBOL_CO
 pub const POLL_INTERVAL: Duration = Duration::from_secs(30);
 const QUOTE_SOURCE: &str = "hq.sinajs.cn";
 const MAX_CONSECUTIVE_FAILURES: u32 = 5;
+const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn start_networking(wifi_peripheral: WIFI<'static>, spawner: Spawner) {
     let (controller, stack) = waveshare_net::start_station(
@@ -46,7 +47,8 @@ async fn refresh_task(mut controller: WifiController<'static>, stack: Stack<'sta
         // Online = the stack holds an address, not just an association.
         waveshare_net::wait_for_ip(&stack, Duration::from_millis(250), 40).await;
 
-        if let Some(quotes) = fetch_quotes(stack, tcp_state, rx).await {
+        let fetched = with_timeout(FETCH_TIMEOUT, fetch_quotes(stack, tcp_state, rx)).await;
+        if let Ok(Some(quotes)) = fetched {
             QUOTES.lock(|q| q.set(quotes));
             consecutive_failures = 0;
         } else {

@@ -70,11 +70,16 @@ const PRICE_MARGIN: i32 = 8;
 
 const CHANGE_MARGIN: i32 = 8;
 const CHANGE_LINE_H: i32 = 22;
+const CHANGE_BIG_ARROW_W: i32 = 24;
+const CHANGE_BIG_ARROW_GAP: i32 = 8;
+const DOTS_GUTTER: i32 = 44;
 const CHANGE_DAY_Y: i32 = 131;
 const CHANGE_AH_Y: i32 = CHANGE_DAY_Y + CHANGE_LINE_H;
 const CHANGE_BLOCK_TOP: i32 = CHANGE_DAY_Y - FONT_10X20.baseline as i32;
 const CHANGE_BLOCK_BOTTOM: i32 =
     CHANGE_AH_Y + (FONT_10X20.character_size.height as i32 - FONT_10X20.baseline as i32);
+// Vertical center of the dots column, shared by the enlarged single change row.
+const CHANGE_CENTER_Y: i32 = (CHANGE_BLOCK_TOP + CHANGE_BLOCK_BOTTOM) / 2;
 
 // Marquee: names wider than the panel sweep left once, stopping tail-side;
 // scroll is quantized so repaint cadence doesn't starve the button task.
@@ -183,6 +188,8 @@ const GLYPHS: &[[u8; 7]] = &[
     [0x00; 7],                                  // space
     [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x18], // ,
     [0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D], // &
+    [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00], // +
+    [0x19, 0x19, 0x02, 0x04, 0x08, 0x13, 0x13], // %
 ];
 
 fn glyph_slot(c: char) -> Option<usize> {
@@ -194,6 +201,8 @@ fn glyph_slot(c: char) -> Option<usize> {
         ' ' => Some(38),
         ',' => Some(39),
         '&' => Some(40),
+        '+' => Some(41),
+        '%' => Some(42),
         _ => None,
     }
 }
@@ -349,6 +358,67 @@ fn draw_change_row<T>(
     }
 }
 
+// With no AH row to make room for, the day change gets the bigger glyphs.
+fn draw_change_row_big<T>(target: &mut T, change: i32, change_pct: i32, color: Rgb565)
+where
+    T: DrawTarget<Color = Rgb565>,
+{
+    if change == 0 {
+        draw_big_text(
+            target,
+            "NO DATA",
+            WIDTH / 2 - DOTS_GUTTER / 2,
+            CHANGE_CENTER_Y - 7 * 3 / 2,
+            3,
+            DIM,
+        );
+        return;
+    }
+
+    let mut row = heapless::String::<40>::new();
+    row.push_str(fmt_money(change, true).as_str()).ok();
+    row.push(' ').ok();
+    row.push_str(fmt_pct(change_pct).as_str()).ok();
+
+    let text_width = |scale: u32| row.len() as i32 * 6 * scale as i32 - scale as i32;
+    let mut scale = 4;
+    while scale > 2
+        && CHANGE_MARGIN
+            + CHANGE_BIG_ARROW_W
+            + CHANGE_BIG_ARROW_GAP
+            + text_width(scale)
+            > WIDTH - DOTS_GUTTER
+    {
+        scale -= 1;
+    }
+
+    let glyph_h = 7 * scale as i32;
+    let top = CHANGE_CENTER_Y - glyph_h / 2;
+    let ax = CHANGE_MARGIN + CHANGE_BIG_ARROW_W / 2;
+    let (tip, base) = if change > 0 {
+        (top + 1, top + glyph_h - 1)
+    } else {
+        (top + glyph_h - 1, top + 1)
+    };
+    Triangle::new(
+        Point::new(ax, tip),
+        Point::new(ax - CHANGE_BIG_ARROW_W / 2, base),
+        Point::new(ax + CHANGE_BIG_ARROW_W / 2, base),
+    )
+    .into_styled(PrimitiveStyle::with_fill(color))
+    .draw(target)
+    .ok();
+
+    draw_big_text(
+        target,
+        row.as_str(),
+        CHANGE_MARGIN + CHANGE_BIG_ARROW_W + CHANGE_BIG_ARROW_GAP + text_width(scale) / 2,
+        top,
+        scale,
+        color,
+    );
+}
+
 // Name band: clear, uppercase, then center or sweep per the marquee math.
 fn draw_name_band<T>(target: &mut T, name: &str, scroll: i32)
 where
@@ -395,15 +465,15 @@ where
 
     draw_name_band(target, SYMBOLS[index].name, scroll);
 
-    draw_change_row(
-        target,
-        quote.day.change,
-        quote.day.change_pct,
-        CHANGE_DAY_Y,
-        change_color(quote.day.change),
-        None,
-    );
     if let Some(ah) = &quote.ah {
+        draw_change_row(
+            target,
+            quote.day.change,
+            quote.day.change_pct,
+            CHANGE_DAY_Y,
+            change_color(quote.day.change),
+            None,
+        );
         draw_change_row(
             target,
             ah.change,
@@ -411,6 +481,13 @@ where
             CHANGE_AH_Y,
             change_color(ah.change),
             Some("AH"),
+        );
+    } else {
+        draw_change_row_big(
+            target,
+            quote.day.change,
+            quote.day.change_pct,
+            change_color(quote.day.change),
         );
     }
 

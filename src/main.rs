@@ -73,6 +73,10 @@ impl Ui {
         self.last_quote_at.elapsed() >= STALE_AFTER
     }
 
+    fn waiting_for_data(&self) -> bool {
+        self.quotes.iter().all(Option::is_none)
+    }
+
     fn restart_tile(&mut self, now: Instant) {
         self.tile_start = now;
         self.tile_until = now + Self::tile_dwell(self.tile);
@@ -108,7 +112,7 @@ impl Ui {
 
     fn refresh_from_net(&mut self) {
         let now = Instant::now();
-        let was_waiting = self.quotes.iter().all(Option::is_none);
+        let was_waiting = self.waiting_for_data();
         let quotes_now = QUOTES.lock(|q| q.get());
         if quotes_now != self.quotes {
             let was_stale = self.quotes_stale();
@@ -169,7 +173,7 @@ impl Ui {
             }
             Mode::Ticker => {
                 if now >= self.tile_until {
-                    if self.tile + 1 == SYMBOL_COUNT {
+                    if self.tile + 1 == SYMBOL_COUNT && !self.waiting_for_data() {
                         self.sleep(now);
                     } else {
                         self.advance_tile();
