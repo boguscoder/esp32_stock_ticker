@@ -18,6 +18,9 @@ embedded-hal = "1.0.0"
 
 heapless = "0.8.0"
 
+serde = { version = "1", default-features = false, features = ["derive"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+
 embassy-executor = "0.10.0"
 embassy-time = "0.5.1"
 embassy-sync = "0.8.0"
@@ -26,7 +29,7 @@ embassy-net = { version = "0.9.1", features = ["proto-ipv4", "udp", "tcp", "dhcp
 
 waveshare_button = { path = "../waveshare_button" }
 waveshare_display = { path = "../waveshare_display" }
-waveshare_net = { path = "../waveshare_net" }
+waveshare_net = { path = "../waveshare_net", features = ["tls"] }
 
 [profile.release]
 opt-level = "s"

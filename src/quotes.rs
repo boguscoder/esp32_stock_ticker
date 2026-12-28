@@ -1,7 +1,17 @@
-//! hq.sinajs.cn `gb_*` rows: [1]=price [2]=change % [4]=change [26]=prev close;
-//! extended [21]=price [22]=change % [23]=change, which mirror the close until
-//! that session prints a trade. Stamps: [24]=extended [25]=regular. Money
-//! scales ×100.
+//! Yahoo Finance `v8/finance/chart` rows: `meta` carries the live quote.
+//! The day's price is `regularMarketPrice` and the change is measured
+//! against `chartPreviousClose` — the baseline every quote display (and
+//! `regularMarketChangePercent`) uses. `fulldayPrice` tracks the latest
+//! trade *including* the extended session (it matches the newest 5-minute
+//! bar close to the tick), so its divergence from the regular price is the
+//! after-hours move; the sibling `fulldayChange*` fields ride an
+//! inconsistent baseline and stay unused. Money arrives as floats and is
+//! converted to ×100 integer cents; percentages arrive as percents and are
+//! stored in hundredths of a percent.
+
+use serde::Deserialize;
+
+use alloc::vec::Vec;
 
 pub struct Symbol {
     pub label: &'static str,
@@ -10,13 +20,13 @@ pub struct Symbol {
 
 #[rustfmt::skip]
 pub const SYMBOLS: &[Symbol] = &[
-    Symbol { label: "VOO",  name: "Vanguard Index Funds S&P 500 ETF USD" },
-    Symbol { label: "META", name: "Meta Platforms, Inc." },
-    Symbol { label: "MSFT", name: "Microsoft Corporation" },
-    Symbol { label: "VXUS", name: "Vanguard Total International Stock Index Fund" },
-    Symbol { label: "NATO", name: "Themes Transatlantic Defense ETF" },
-    Symbol { label: "AMD",  name: "Advanced Micro Devices, Inc." },
-    Symbol { label: "FDLO", name: "Fidelity Low Volatility Factor ETF" },
+    Symbol { label: "VOO",  name: "Vanguard S&P 500 ETF" },
+    Symbol { label: "META", name: "Meta Platforms" },
+    Symbol { label: "MSFT", name: "Microsoft" },
+    Symbol { label: "VXUS", name: "Vanguard Intl Stock ETF" },
+    Symbol { label: "NATO", name: "Transatlantic Defense ETF" },
+    Symbol { label: "AMD",  name: "Advanced Micro Devices" },
+    Symbol { label: "FDLO", name: "Fidelity Low Volatility ETF" },
 ];
 
 pub const SYMBOL_COUNT: usize = SYMBOLS.len();
@@ -34,66 +44,68 @@ pub struct Quote {
     pub ah: Option<QuoteValue>,
 }
 
-pub fn parse_quotes(body: &[u8]) -> [Option<Quote>; SYMBOL_COUNT] {
-    let mut out = [const { None }; SYMBOL_COUNT];
-    for (i, sym) in SYMBOLS.iter().enumerate() {
-        out[i] = parse_symbol_quote(body, sym.label);
-    }
-    out
+#[derive(Deserialize)]
+struct ChartResponse {
+    chart: ChartData,
 }
 
-fn symbol_row<'a>(body: &'a [u8], label: &str) -> Option<&'a [u8]> {
-    let mut needle = heapless::String::<32>::new();
-    needle.push_str("hq_str_gb_").ok()?;
-    for c in label.chars() {
-        needle.push(c.to_ascii_lowercase()).ok()?;
-    }
-    needle.push_str("=\"").ok()?;
-
-    let start = find_bytes(body, needle.as_bytes())? + needle.len();
-    let end = body[start..].iter().position(|&c| c == b'"')? + start;
-    Some(&body[start..end])
+#[derive(Deserialize)]
+struct ChartData {
+    /// Null for an unknown symbol. Despite the array shape, the endpoint
+    /// 404s on multi-symbol requests: one symbol per call.
+    result: Option<Vec<ChartResult>>,
 }
 
-fn parse_symbol_quote(body: &[u8], label: &str) -> Option<Quote> {
-    let row = symbol_row(body, label)?;
+#[derive(Deserialize)]
+struct ChartResult {
+    meta: ChartMeta,
+}
 
-    let price = field(row, 1).and_then(parse_fixed)?;
-    let prev_close_opt = field(row, 26).and_then(parse_fixed).filter(|&v| v != 0);
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChartMeta {
+    regular_market_price: Option<f64>,
+    regular_market_change_percent: Option<f64>,
+    chart_previous_close: Option<f64>,
+    fullday_price: Option<f64>,
+    #[serde(default)]
+    has_pre_post_market_data: bool,
+}
 
-    let (change, change_pct) = match prev_close_opt {
-        Some(prev_close) => {
-            let change = match field(row, 4).and_then(parse_fixed) {
-                Some(c) => c,
-                None => price - prev_close,
-            };
-            let change_pct = match field(row, 2).and_then(parse_fixed) {
-                Some(p) => p,
-                None if prev_close != 0 => ((change as i64) * 10_000 / (prev_close as i64)) as i32,
-                None => 0,
-            };
-            (change, change_pct)
-        }
-        None => (0, 0),
-    };
+pub fn parse_chart(body: &[u8]) -> Option<Quote> {
+    let chart: ChartResponse = serde_json::from_slice(body).ok()?;
+    let result = chart.chart.result.as_ref()?;
+    let meta = &result.first()?.meta;
 
-    let ah = prev_close_opt.and_then(|_| {
-        let extended_price = field(row, 21).and_then(parse_fixed).unwrap_or(0);
-        let extended_change = field(row, 23).and_then(parse_fixed).unwrap_or(0);
-        if extended_price > 0 && extended_price != price && extended_change != 0 {
-            Some(QuoteValue {
-                price: extended_price,
-                change: extended_change,
-                change_pct: field(row, 22).and_then(parse_fixed).unwrap_or(0),
-            })
-        } else {
-            None
-        }
-    });
+    let price = meta.regular_market_price?;
+    let prev = meta.chart_previous_close.filter(|&p| p > 0.0);
+
+    // Day change against the previous close; prefer the feed's own percent
+    // and fall back to computing one from the same two numbers.
+    let change = prev.map(|p| cents(price - p)).unwrap_or(0);
+    let change_pct = meta
+        .regular_market_change_percent
+        .map(cents)
+        .or_else(|| prev.map(|p| pct_of(price - p, p)))
+        .unwrap_or(0);
+
+    // `fulldayPrice` tracks the latest trade including extended hours; the
+    // gap from the regular price is the after-hours move vs the close.
+    let ah = meta
+        .fullday_price
+        .filter(|&fp| meta.has_pre_post_market_data && (fp - price).abs() >= 0.005)
+        .map(|fp| {
+            let ah_change = fp - price;
+            QuoteValue {
+                price: cents(fp),
+                change: cents(ah_change),
+                change_pct: pct_of(ah_change, price),
+            }
+        });
 
     Some(Quote {
         day: QuoteValue {
-            price,
+            price: cents(price),
             change,
             change_pct,
         },
@@ -101,62 +113,24 @@ fn parse_symbol_quote(body: &[u8], label: &str) -> Option<Quote> {
     })
 }
 
-fn field(row: &[u8], idx: usize) -> Option<&[u8]> {
-    row.split(|&c| c == b',').nth(idx).filter(|f| !f.is_empty())
+fn cents(value: f64) -> i32 {
+    round_to_i32(value * 100.0)
 }
 
-fn parse_fixed(bytes: &[u8]) -> Option<i32> {
-    let mut sign = 1i32;
-    let mut rest = bytes;
-
-    if rest.first() == Some(&b'-') {
-        sign = -1;
-        rest = &rest[1..];
-    } else if rest.first() == Some(&b'+') {
-        rest = &rest[1..];
+fn pct_of(change: f64, base: f64) -> i32 {
+    if base == 0.0 {
+        0
+    } else {
+        round_to_i32(change / base * 10_000.0)
     }
-
-    let dot = rest.iter().position(|&c| c == b'.');
-    let (int_part, frac_part) = match dot {
-        Some(i) => (&rest[..i], Some(&rest[i + 1..])),
-        None => (rest, None),
-    };
-
-    if int_part.is_empty() || int_part.len() > 10 {
-        return None;
-    }
-    let mut whole: i64 = 0;
-    for &c in int_part {
-        if !c.is_ascii_digit() {
-            return None;
-        }
-        whole = whole * 10 + (c - b'0') as i64;
-    }
-
-    let mut frac: i64 = 0;
-    let mut frac_len = 0usize;
-    if let Some(fp) = frac_part {
-        for &c in fp {
-            if !c.is_ascii_digit() {
-                return None;
-            }
-            if frac_len < 2 {
-                frac = frac * 10 + (c - b'0') as i64;
-                frac_len += 1;
-            }
-        }
-    }
-    while frac_len < 2 {
-        frac *= 10;
-        frac_len += 1;
-    }
-
-    let value = i32::try_from(whole * 100 + frac).ok()?;
-    Some(sign * value)
 }
 
-fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    hay.windows(needle.len()).position(|w| w == needle)
+fn round_to_i32(value: f64) -> i32 {
+    if value >= 0.0 {
+        (value + 0.5) as i32
+    } else {
+        (value - 0.5) as i32
+    }
 }
 
 pub fn fmt_money(value: i32, with_sign: bool) -> heapless::String<24> {
