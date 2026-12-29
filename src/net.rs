@@ -50,13 +50,25 @@ async fn refresh_task(mut controller: WifiController<'static>, stack: Stack<'sta
         // Online = the stack holds an address, not just an association.
         waveshare_net::wait_for_ip(&stack, Duration::from_millis(250), 40).await;
 
-        let fetched = with_timeout(
+        // A symbol that fails leaves its slot None: the merge keeps the last
+        // good quote there, and the cycle counts as healthy if anything parsed.
+        let mut out = [const { None }; SYMBOL_COUNT];
+        let _ = with_timeout(
             FETCH_TIMEOUT,
-            fetch_quotes(stack, tcp_state, rx, tls_read, tls_write),
+            fetch_quotes(stack, tcp_state, rx, tls_read, tls_write, &mut out),
         )
         .await;
-        if let Ok(Some(quotes)) = fetched {
-            QUOTES.lock(|q| q.set(quotes));
+
+        if out.iter().any(|q| q.is_some()) {
+            QUOTES.lock(|q| {
+                let mut cur = q.get();
+                for (slot, fresh) in cur.iter_mut().zip(out) {
+                    if let Some(fresh) = fresh {
+                        *slot = Some(fresh);
+                    }
+                }
+                q.set(cur);
+            });
             consecutive_failures = 0;
         } else {
             consecutive_failures += 1;
@@ -78,18 +90,16 @@ async fn fetch_quotes(
     rx: &mut [u8],
     tls_read: &mut [u8],
     tls_write: &mut [u8],
-) -> Option<[Option<Quote>; SYMBOL_COUNT]> {
+    out: &mut [Option<Quote>; SYMBOL_COUNT],
+) {
     // The chart endpoint serves one symbol per request; fetch them in turn.
-    let mut out = [const { None }; SYMBOL_COUNT];
+    // A failure skips its slot instead of aborting the cycle, so one bad
+    // fetch can't discard the others' fresh quotes.
     for (i, sym) in SYMBOLS.iter().enumerate() {
-        let mut url = heapless::String::<128>::new();
-        url.push_str("https://").ok()?;
-        url.push_str(QUOTE_SOURCE).ok()?;
-        url.push_str("/v8/finance/chart/").ok()?;
-        url.push_str(sym.label).ok()?;
-        url.push_str("?interval=1d&range=1d").ok()?;
-
-        let body = waveshare_net::http_get_secure(
+        let Some(url) = quote_url(sym.label) else {
+            continue;
+        };
+        if let Some(body) = waveshare_net::http_get_secure(
             stack,
             tcp_state,
             rx,
@@ -101,10 +111,19 @@ async fn fetch_quotes(
             url.as_str(),
             &[("User-Agent", USER_AGENT)],
         )
-        .await?;
-
-        out[i] = parse_chart(body);
+        .await
+        {
+            out[i] = parse_chart(body);
+        }
     }
+}
 
-    Some(out)
+fn quote_url(label: &str) -> Option<heapless::String<128>> {
+    let mut url = heapless::String::<128>::new();
+    url.push_str("https://").ok()?;
+    url.push_str(QUOTE_SOURCE).ok()?;
+    url.push_str("/v8/finance/chart/").ok()?;
+    url.push_str(label).ok()?;
+    url.push_str("?interval=1d&range=1d").ok()?;
+    Some(url)
 }
